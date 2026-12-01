@@ -187,10 +187,11 @@ private fun QuickShareSheetScreen(
 
     var uiState by remember { mutableStateOf<QuickShareState>(QuickShareState.Analyzing) }
     var selectedFormat by remember(settings.defaultFormat) { mutableStateOf(settings.defaultFormat) }
+    var retryToken by remember { mutableStateOf(0) }
 
     BackHandler(onBack = onClose)
 
-    LaunchedEffect(rawSharedText, settings.useDesktopUserAgent) {
+    LaunchedEffect(rawSharedText, settings.useDesktopUserAgent, retryToken) {
         uiState = QuickShareState.Analyzing
         when (val result = app.extractorEngine.analyzeUrl(rawSharedText, settings.useDesktopUserAgent)) {
             is UrlAnalysisResult.Success -> {
@@ -202,7 +203,7 @@ private fun QuickShareSheetScreen(
                 uiState = QuickShareState.Ready(result.info)
             }
             is UrlAnalysisResult.NeedsBrowserSniffing -> {
-                // First try silent headless WebView sniffing right inside this overlay (no leaving current app!)
+                // Silent headless WebView extractor right inside this overlay (no leaving current app!)
                 uiState = QuickShareState.BackgroundSniffing(result.url, result.platformName)
             }
             is UrlAnalysisResult.Error -> {
@@ -213,9 +214,9 @@ private fun QuickShareSheetScreen(
 
     // Timeout watcher for silent WebView sniffing
     val sniffingState = uiState as? QuickShareState.BackgroundSniffing
-    LaunchedEffect(sniffingState?.url) {
+    LaunchedEffect(sniffingState?.url, retryToken) {
         if (sniffingState != null) {
-            delay(8500L)
+            delay(11500L)
             if (uiState is QuickShareState.BackgroundSniffing) {
                 uiState = QuickShareState.NeedsBrowser(sniffingState.url, sniffingState.platformName)
             }
@@ -233,11 +234,37 @@ private fun QuickShareSheetScreen(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        // Silent 1dp WebView sniffer active only while BackgroundSniffing
+        // Silent 1dp WebView extractor active only while BackgroundSniffing
         if (sniffingState != null) {
             SilentOverlayStreamSniffer(
                 targetUrl = sniffingState.url,
                 useDesktopUa = settings.useDesktopUserAgent,
+                onYouTubePlayerJson = { jsonStr ->
+                    if (uiState is QuickShareState.BackgroundSniffing) {
+                        scope.launch {
+                            val vidId = app.extractorEngine.extractYouTubeVideoId(sniffingState.url)
+                            val info = if (vidId != null) {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        app.extractorEngine.parseYouTubePlayerResponseJson(
+                                            sourceUrl = sniffingState.url,
+                                            videoId = vidId,
+                                            jsonStr = jsonStr
+                                        )
+                                    }.getOrNull()
+                                }
+                            } else null
+                            if (info != null) {
+                                selectedFormat = if (info.videoOptions.isEmpty() && info.audioOptions.isNotEmpty()) {
+                                    MediaOutputFormat.AUDIO_MP3
+                                } else {
+                                    settings.defaultFormat
+                                }
+                                uiState = QuickShareState.Ready(info)
+                            }
+                        }
+                    }
+                },
                 onStreamCaptured = { streamUrl, pageTitle, mime ->
                     if (uiState is QuickShareState.BackgroundSniffing) {
                         scope.launch {
@@ -417,32 +444,33 @@ private fun QuickShareSheetScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 OutlinedButton(
-                                    onClick = onClose,
+                                    onClick = { onOpenInSmartBrowser(state.url) },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                ) {
-                                    Text(strings.cancelAction)
-                                }
-                                Button(
-                                    onClick = { onOpenInSmartBrowser(state.url) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.secondary
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1.6f)
                                         .minimumInteractiveComponentSize()
                                         .testTag("quick_share_open_browser")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Language,
                                         contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.openInBrowserBtn)
+                                    Text(strings.tabBrowser, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { retryToken++ },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1.4f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("quick_share_retry")
+                                ) {
+                                    Text(strings.retryExtractBtn)
                                 }
                             }
                         }
@@ -483,6 +511,7 @@ private fun QuickShareSheetScreen(
 private fun SilentOverlayStreamSniffer(
     targetUrl: String,
     useDesktopUa: Boolean,
+    onYouTubePlayerJson: (String) -> Unit,
     onStreamCaptured: (streamUrl: String, pageTitle: String, mimeType: String) -> Unit
 ) {
     var webViewHolder by remember { mutableStateOf<WebView?>(null) }
@@ -500,25 +529,45 @@ private fun SilentOverlayStreamSniffer(
     LaunchedEffect(webViewHolder, targetUrl) {
         val jsScan = """
             (function() {
+                try {
+                    if (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData) {
+                        return 'YTJSON::' + JSON.stringify(window.ytInitialPlayerResponse);
+                    }
+                } catch(e) {}
                 var urls = [];
                 document.querySelectorAll('video, audio, source').forEach(function(el) {
                     var src = el.currentSrc || el.src || el.getAttribute('src');
-                    if (src && src.startsWith('http')) urls.push(src);
+                    if (src && src.startsWith('http') && !src.includes('&range=')) urls.push(src);
                 });
+                var meta = document.querySelector('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
+                if (meta && meta.content && meta.content.startsWith('http') && !meta.content.includes('/embed/')) {
+                    urls.push(meta.content);
+                }
                 return JSON.stringify(urls);
             })();
         """.trimIndent()
 
-        repeat(6) {
+        repeat(8) {
             delay(1300L)
             if (captured) return@LaunchedEffect
             val wv = webViewHolder ?: return@repeat
             val pageTitle = wv.title.orEmpty()
             wv.evaluateJavascript(jsScan) { raw ->
                 if (!captured && !raw.isNullOrBlank() && raw != "null") {
+                    if (raw.contains("YTJSON::")) {
+                        val unescaped = raw.trim('"')
+                            .substringAfter("YTJSON::")
+                            .replace("\\\"", "\"")
+                            .replace("\\\\", "\\")
+                        if (unescaped.startsWith("{")) {
+                            captured = true
+                            onYouTubePlayerJson(unescaped)
+                            return@evaluateJavascript
+                        }
+                    }
                     val cleaned = raw.trim('"').replace("\\\"", "\"")
                     val firstUrl = Regex("""https?://[^"\s,\]]+""").find(cleaned)?.value?.replace("\\/", "/")
-                    if (!firstUrl.isNullOrBlank() && !firstUrl.startsWith("blob:")) {
+                    if (!firstUrl.isNullOrBlank() && !firstUrl.startsWith("blob:") && !firstUrl.contains("&range=")) {
                         captured = true
                         onStreamCaptured(firstUrl, pageTitle, guessMime(firstUrl))
                     }
@@ -568,7 +617,9 @@ private fun SilentOverlayStreamSniffer(
 
 private fun isMediaStreamRequest(url: String, acceptHeader: String): Boolean {
     val clean = url.lowercase().substringBefore("?")
-    if (clean.endsWith(".ts") || clean.endsWith(".m4s") || clean.endsWith(".vtt") || clean.endsWith(".js") || clean.endsWith(".css")) {
+    if (clean.endsWith(".ts") || clean.endsWith(".m4s") || clean.endsWith(".vtt") ||
+        clean.endsWith(".js") || clean.endsWith(".css") || url.contains("&range=", ignoreCase = true)
+    ) {
         return false
     }
     return clean.endsWith(".mp4") ||
@@ -578,8 +629,6 @@ private fun isMediaStreamRequest(url: String, acceptHeader: String): Boolean {
         clean.endsWith(".aac") ||
         url.contains(".m3u8?", ignoreCase = true) ||
         url.contains(".mp4?", ignoreCase = true) ||
-        url.contains("mime=video", ignoreCase = true) ||
-        url.contains("mime=audio", ignoreCase = true) ||
         acceptHeader.startsWith("video/") ||
         acceptHeader.startsWith("audio/")
 }

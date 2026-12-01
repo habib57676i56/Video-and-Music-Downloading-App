@@ -78,7 +78,7 @@ class MediaExtractorEngine {
         val platform = detectPlatformName(cleanUrl)
 
         try {
-            // 0A. Dedicated YouTube InnerTube + Piped extraction (4K / 2K / 1080p / 720p / Audio)
+            // 0A. Dedicated YouTube InnerTube + Watch HTML + Invidious + Piped extraction
             val youtubeId = extractYouTubeVideoId(cleanUrl)
             if (youtubeId != null) {
                 val ytInfo = extractYouTubeMedia(cleanUrl, youtubeId)
@@ -92,6 +92,22 @@ class MediaExtractorEngine {
                 val ttInfo = extractTikTokMedia(cleanUrl)
                 if (ttInfo != null && (ttInfo.videoOptions.isNotEmpty() || ttInfo.audioOptions.isNotEmpty())) {
                     return@withContext UrlAnalysisResult.Success(ttInfo)
+                }
+            }
+
+            // 0C. Dedicated X / Twitter HD extraction (fxtwitter / vxtwitter)
+            if (platform == "X / Twitter") {
+                val xInfo = extractTwitterMedia(cleanUrl)
+                if (xInfo != null && (xInfo.videoOptions.isNotEmpty() || xInfo.audioOptions.isNotEmpty())) {
+                    return@withContext UrlAnalysisResult.Success(xInfo)
+                }
+            }
+
+            // 0D. Dedicated Reddit extraction
+            if (platform == "Reddit") {
+                val rInfo = extractRedditMedia(cleanUrl)
+                if (rInfo != null && (rInfo.videoOptions.isNotEmpty() || rInfo.audioOptions.isNotEmpty())) {
+                    return@withContext UrlAnalysisResult.Success(rInfo)
                 }
             }
 
@@ -148,9 +164,9 @@ class MediaExtractorEngine {
         }
     }
 
-    // --- YouTube Real InnerTube + Piped Multi-Mirror Extractor ---
+    // --- YouTube Real InnerTube + Watch HTML + Invidious + Piped Multi-Mirror Extractor ---
 
-    private fun extractYouTubeVideoId(url: String): String? {
+    fun extractYouTubeVideoId(url: String): String? {
         val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return null
         val host = parsed.host.orEmpty().lowercase()
         if (!host.contains("youtube") && !host.contains("youtu.be")) return null
@@ -174,25 +190,54 @@ class MediaExtractorEngine {
     }
 
     private fun extractYouTubeMedia(sourceUrl: String, videoId: String): ExtractedMediaInfo? {
-        // Try multiple InnerTube clients: IOS returns direct unencrypted URLs + HLS, ANDROID_VR / ANDROID fallback
+        // 1. Try Watch page first to obtain live visitorData (and direct playerResponse if unencrypted)
+        var visitorData: String? = null
+        val watchPagePair = runCatching { fetchYouTubeWatchPageData(sourceUrl, videoId) }.getOrNull()
+        if (watchPagePair != null) {
+            visitorData = watchPagePair.first
+            watchPagePair.second?.let { info ->
+                if (info.videoOptions.isNotEmpty() || info.audioOptions.isNotEmpty()) {
+                    return info
+                }
+            }
+        }
+
+        // 2. Try multiple InnerTube clients: IOS, ANDROID_VR, TVHTML5_SIMPLY_EMBEDDED_PLAYER, ANDROID
         val clients = listOf(
-            Triple("IOS", "19.45.4", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15"),
-            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 14)"),
-            Triple("ANDROID", "19.45.38", "com.google.android.youtube/19.45.38 (Linux; U; Android 14) gzip")
+            InnerTubeClient("IOS", "5", "20.03.02", "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X)"),
+            InnerTubeClient("ANDROID_VR", "28", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 14)"),
+            InnerTubeClient("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "85", "2.0", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"),
+            InnerTubeClient("ANDROID", "3", "19.45.38", "com.google.android.youtube/19.45.38 (Linux; U; Android 14) gzip")
         )
 
-        for ((clientName, clientVersion, ua) in clients) {
-            val result = runCatching { queryInnerTube(sourceUrl, videoId, clientName, clientVersion, ua) }.getOrNull()
+        for (client in clients) {
+            val result = runCatching { queryInnerTube(sourceUrl, videoId, client, visitorData) }.getOrNull()
             if (result != null && (result.videoOptions.isNotEmpty() || result.audioOptions.isNotEmpty())) {
                 return result
             }
         }
 
-        // Fallback to public Piped mirrors if direct InnerTube fails
+        // 3. Fallback to public Invidious API mirrors (returns direct formatStreams + adaptiveFormats)
+        val invidiousMirrors = listOf(
+            "https://inv.nadeko.net",
+            "https://invidious.nerdvpn.de",
+            "https://invidious.f5.si",
+            "https://yewtu.be"
+        )
+        for (mirror in invidiousMirrors) {
+            val result = runCatching { queryInvidiousMirror(sourceUrl, videoId, mirror) }.getOrNull()
+            if (result != null && (result.videoOptions.isNotEmpty() || result.audioOptions.isNotEmpty())) {
+                return result
+            }
+        }
+
+        // 4. Fallback to public Piped API mirrors
         val pipedMirrors = listOf(
             "https://pipedapi.kavin.rocks",
+            "https://pipedapi.tokhmi.xyz",
             "https://pipedapi.adminforge.de",
-            "https://api.piped.private.coffee"
+            "https://api.piped.private.coffee",
+            "https://pipedapi.moomoo.me"
         )
         for (mirror in pipedMirrors) {
             val result = runCatching { queryPipedMirror(sourceUrl, videoId, mirror) }.getOrNull()
@@ -203,43 +248,136 @@ class MediaExtractorEngine {
         return null
     }
 
+    private data class InnerTubeClient(
+        val clientName: String,
+        val clientId: String,
+        val clientVersion: String,
+        val userAgent: String
+    )
+
+    private fun fetchYouTubeWatchPageData(
+        sourceUrl: String,
+        videoId: String
+    ): Pair<String?, ExtractedMediaInfo?>? {
+        val req = Request.Builder()
+            .url("https://www.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1")
+            .header("User-Agent", DESKTOP_UA)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .get()
+            .build()
+
+        val html = httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.body?.string().orEmpty()
+        }
+        if (html.isBlank()) return null
+
+        val visitorData = Regex(""""visitorData"\s*:\s*"([^"]+)"""")
+            .find(html)?.groupValues?.getOrNull(1)
+
+        val playerJson = extractBalancedJsonAfter(html, "ytInitialPlayerResponse =")
+        val extracted = if (!playerJson.isNullOrBlank()) {
+            runCatching { parseYouTubePlayerResponseJson(sourceUrl, videoId, playerJson) }.getOrNull()
+        } else {
+            null
+        }
+        return Pair(visitorData, extracted)
+    }
+
+    private fun extractBalancedJsonAfter(text: String, marker: String): String? {
+        val idx = text.indexOf(marker)
+        if (idx < 0) return null
+        val start = text.indexOf('{', idx + marker.length)
+        if (start < 0) return null
+        var depth = 0
+        var inStr = false
+        var escaped = false
+        val maxEnd = minOf(text.length, start + 600_000)
+        for (i in start until maxEnd) {
+            val c = text[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (c == '\\' && inStr) {
+                escaped = true
+                continue
+            }
+            if (c == '"') {
+                inStr = !inStr
+                continue
+            }
+            if (!inStr) {
+                if (c == '{') depth++
+                else if (c == '}') {
+                    depth--
+                    if (depth == 0) {
+                        return text.substring(start, i + 1)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     private fun queryInnerTube(
         sourceUrl: String,
         videoId: String,
-        clientName: String,
-        clientVersion: String,
-        ua: String
+        client: InnerTubeClient,
+        visitorData: String?
     ): ExtractedMediaInfo? {
         val payload = JSONObject().apply {
             put("videoId", videoId)
             put("context", JSONObject().apply {
                 put("client", JSONObject().apply {
-                    put("clientName", clientName)
-                    put("clientVersion", clientVersion)
+                    put("clientName", client.clientName)
+                    put("clientVersion", client.clientVersion)
                     put("hl", "en")
                     put("gl", "US")
-                    if (clientName == "IOS") {
-                        put("deviceMake", "Apple")
-                        put("deviceModel", "iPhone16,2")
-                        put("osName", "iPhone")
-                        put("osVersion", "18.1.0")
-                    } else {
-                        put("osName", "Android")
-                        put("osVersion", "14")
-                        put("androidSdkVersion", 34)
+                    if (!visitorData.isNullOrBlank()) {
+                        put("visitorData", visitorData)
+                    }
+                    when (client.clientName) {
+                        "IOS" -> {
+                            put("deviceMake", "Apple")
+                            put("deviceModel", "iPhone16,2")
+                            put("osName", "iPhone")
+                            put("osVersion", "18.2.0")
+                        }
+                        "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> {
+                            put("clientScreen", "EMBED")
+                        }
+                        else -> {
+                            put("osName", "Android")
+                            put("osVersion", "14")
+                            put("androidSdkVersion", 34)
+                        }
                     }
                 })
+                if (client.clientName == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
+                    put("thirdParty", JSONObject().apply {
+                        put("embedUrl", "https://www.youtube.com/")
+                    })
+                }
             })
             put("contentCheckOk", true)
             put("racyCheckOk", true)
         }
 
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .header("User-Agent", ua)
+            .header("User-Agent", client.userAgent)
             .header("Content-Type", "application/json")
-            .header("X-YouTube-Client-Name", if (clientName == "IOS") "5" else "3")
-            .header("X-YouTube-Client-Version", clientVersion)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/watch?v=$videoId")
+            .header("X-YouTube-Client-Name", client.clientId)
+            .header("X-YouTube-Client-Version", client.clientVersion)
+
+        if (!visitorData.isNullOrBlank()) {
+            reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+        }
+
+        val req = reqBuilder
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
@@ -247,6 +385,14 @@ class MediaExtractorEngine {
             if (!resp.isSuccessful) return null
             resp.body?.string().orEmpty()
         }
+        return parseYouTubePlayerResponseJson(sourceUrl, videoId, jsonStr)
+    }
+
+    fun parseYouTubePlayerResponseJson(
+        sourceUrl: String,
+        videoId: String,
+        jsonStr: String
+    ): ExtractedMediaInfo? {
         if (jsonStr.isBlank()) return null
 
         val root = JSONObject(jsonStr)
@@ -271,6 +417,7 @@ class MediaExtractorEngine {
         val audioOptions = mutableListOf<MediaQualityOption>()
         var bestAudioUrl: String? = null
         var bestAudioBitrate = -1
+        var bestAudioBytes = 0L
 
         // 1. Extract direct M4A/MP4 audio-only streams first
         for (i in 0 until adaptiveArr.length()) {
@@ -280,11 +427,13 @@ class MediaExtractorEngine {
             if (mime.startsWith("audio/mp4") || mime.startsWith("audio/")) {
                 val bitrateBps = f.optInt("averageBitrate", f.optInt("bitrate", 128000))
                 val kbps = (bitrateBps / 1000).coerceAtLeast(48)
-                val size = f.optString("contentLength").toLongOrNull() ?: -1L
+                val rawLen = f.optString("contentLength").toLongOrNull() ?: -1L
+                val size = estimateSizeIfMissing(rawLen, bitrateBps, durationSec)
                 val isM4a = mime.contains("mp4", ignoreCase = true)
                 if (isM4a && kbps > bestAudioBitrate) {
                     bestAudioBitrate = kbps
                     bestAudioUrl = url
+                    bestAudioBytes = size.coerceAtLeast(0L)
                 }
                 if (isM4a) {
                     audioOptions.add(
@@ -331,8 +480,12 @@ class MediaExtractorEngine {
                 val height = f.optInt("height", 0)
                 if (height <= 0 || !seenHeights.add(height)) continue
                 val url = f.optString("url")
-                val size = f.optString("contentLength").toLongOrNull() ?: -1L
-                val bitrateKbps = f.optInt("bitrate", 0) / 1000
+                val rawLen = f.optString("contentLength").toLongOrNull() ?: -1L
+                val bitrateBps = f.optInt("bitrate", 0)
+                val size = estimateSizeIfMissing(rawLen, bitrateBps, durationSec).let {
+                    if (it > 0L && bestAudioBytes > 0L) it + bestAudioBytes else it
+                }
+                val bitrateKbps = bitrateBps / 1000
                 val resLabel = heightToLabel(height)
                 videoOptions.add(
                     MediaQualityOption(
@@ -361,8 +514,10 @@ class MediaExtractorEngine {
             val height = f.optInt("height", 360)
             val resLabel = heightToLabel(height)
             if (videoOptions.none { it.resolutionLabel == resLabel }) {
-                val size = f.optString("contentLength").toLongOrNull() ?: -1L
-                val kbps = f.optInt("bitrate", 0) / 1000
+                val rawLen = f.optString("contentLength").toLongOrNull() ?: -1L
+                val bitrateBps = f.optInt("bitrate", 0)
+                val size = estimateSizeIfMissing(rawLen, bitrateBps, durationSec)
+                val kbps = bitrateBps / 1000
                 videoOptions.add(
                     MediaQualityOption(
                         id = UUID.randomUUID().toString(),
@@ -412,6 +567,155 @@ class MediaExtractorEngine {
             title = title,
             authorOrSite = author,
             thumbnailUrl = thumbnailUrl,
+            durationSeconds = durationSec,
+            platformName = "YouTube",
+            videoOptions = sortedVideos,
+            audioOptions = sortedAudio
+        )
+    }
+
+    private fun estimateSizeIfMissing(rawLen: Long, bitrateBps: Int, durationSec: Long): Long {
+        if (rawLen > 0L) return rawLen
+        if (bitrateBps > 0 && durationSec > 0L) {
+            return (bitrateBps.toLong() * durationSec) / 8L
+        }
+        return -1L
+    }
+
+    private fun queryInvidiousMirror(
+        sourceUrl: String,
+        videoId: String,
+        mirrorBase: String
+    ): ExtractedMediaInfo? {
+        val req = Request.Builder()
+            .url("$mirrorBase/api/v1/videos/$videoId?local=true")
+            .header("User-Agent", MOBILE_UA)
+            .get()
+            .build()
+        val body = httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.body?.string().orEmpty()
+        }
+        val root = JSONObject(body)
+        val title = root.optString("title").takeIf { it.isNotBlank() } ?: "YouTube Video"
+        val author = root.optString("author").takeIf { it.isNotBlank() } ?: "YouTube"
+        val durationSec = root.optLong("lengthSeconds", 0L)
+        val thumbs = root.optJSONArray("videoThumbnails")
+        val thumb = if (thumbs != null && thumbs.length() > 0) {
+            thumbs.optJSONObject(0)?.optString("url")
+        } else {
+            "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        }
+
+        val formatStreams = root.optJSONArray("formatStreams") ?: JSONArray()
+        val adaptiveFormats = root.optJSONArray("adaptiveFormats") ?: JSONArray()
+
+        val audioOptions = mutableListOf<MediaQualityOption>()
+        var bestAudioUrl: String? = null
+        var bestBitrate = -1
+        var bestAudioSize = 0L
+
+        for (i in 0 until adaptiveFormats.length()) {
+            val f = adaptiveFormats.optJSONObject(i) ?: continue
+            val url = f.optString("url").takeIf { it.startsWith("http") } ?: continue
+            val type = f.optString("type")
+            if (type.startsWith("audio/mp4") || type.startsWith("audio/")) {
+                val bps = f.optString("bitrate").toIntOrNull() ?: 128000
+                val kbps = (bps / 1000).coerceAtLeast(48)
+                val size = estimateSizeIfMissing(f.optString("clen").toLongOrNull() ?: -1L, bps, durationSec)
+                if (type.contains("mp4", true) && kbps > bestBitrate) {
+                    bestBitrate = kbps
+                    bestAudioUrl = url
+                    bestAudioSize = size.coerceAtLeast(0L)
+                }
+                if (type.contains("mp4", true)) {
+                    audioOptions.add(
+                        MediaQualityOption(
+                            id = UUID.randomUUID().toString(),
+                            label = "MP3 / M4A • $kbps kbps",
+                            streamUrl = url,
+                            mimeType = "audio/mp4",
+                            resolutionLabel = "$kbps kbps",
+                            bitrateKbps = kbps,
+                            fileSizeBytes = size,
+                            isAudioOnly = true,
+                            outputFormat = MediaOutputFormat.AUDIO_MP3,
+                            badge = "MP3/M4A"
+                        )
+                    )
+                }
+            }
+        }
+
+        val videoOptions = mutableListOf<MediaQualityOption>()
+        if (bestAudioUrl != null) {
+            for (i in 0 until adaptiveFormats.length()) {
+                val f = adaptiveFormats.optJSONObject(i) ?: continue
+                val url = f.optString("url").takeIf { it.startsWith("http") } ?: continue
+                val type = f.optString("type")
+                if (!type.startsWith("video/mp4")) continue
+                val res = f.optString("resolution")
+                val height = res.removeSuffix("p").toIntOrNull() ?: 0
+                if (height <= 0) continue
+                val label = heightToLabel(height)
+                val bps = f.optString("bitrate").toIntOrNull() ?: 0
+                val size = estimateSizeIfMissing(f.optString("clen").toLongOrNull() ?: -1L, bps, durationSec)
+                videoOptions.add(
+                    MediaQualityOption(
+                        id = UUID.randomUUID().toString(),
+                        label = "$label (MP4 + Audio)",
+                        streamUrl = url,
+                        mimeType = "video/mp4",
+                        resolutionLabel = label,
+                        bitrateKbps = bps / 1000,
+                        fileSizeBytes = if (size > 0 && bestAudioSize > 0) size + bestAudioSize else size,
+                        isHls = false,
+                        outputFormat = MediaOutputFormat.VIDEO_MP4,
+                        badge = "MP4",
+                        separateAudioUrl = bestAudioUrl
+                    )
+                )
+            }
+        }
+
+        for (i in 0 until formatStreams.length()) {
+            val f = formatStreams.optJSONObject(i) ?: continue
+            val url = f.optString("url").takeIf { it.startsWith("http") } ?: continue
+            val res = f.optString("resolution")
+            val height = res.removeSuffix("p").toIntOrNull() ?: 360
+            val label = heightToLabel(height)
+            if (videoOptions.none { it.resolutionLabel == label }) {
+                val size = f.optString("size").toLongOrNull() ?: estimateSizeIfMissing(-1L, height * 2200, durationSec)
+                videoOptions.add(
+                    MediaQualityOption(
+                        id = UUID.randomUUID().toString(),
+                        label = "$label Fast (MP4)",
+                        streamUrl = url,
+                        mimeType = "video/mp4",
+                        resolutionLabel = label,
+                        bitrateKbps = height * 2,
+                        fileSizeBytes = size,
+                        isHls = false,
+                        outputFormat = MediaOutputFormat.VIDEO_MP4,
+                        badge = "MP4"
+                    )
+                )
+            }
+        }
+
+        val sortedVideos = videoOptions
+            .distinctBy { it.resolutionLabel }
+            .sortedByDescending { qualityRank(it.resolutionLabel, it.bitrateKbps) }
+        val sortedAudio = audioOptions
+            .distinctBy { it.bitrateKbps }
+            .sortedByDescending { it.bitrateKbps }
+        if (sortedVideos.isEmpty() && sortedAudio.isEmpty()) return null
+
+        return ExtractedMediaInfo(
+            sourceUrl = sourceUrl,
+            title = title,
+            authorOrSite = author,
+            thumbnailUrl = thumb,
             durationSeconds = durationSec,
             platformName = "YouTube",
             videoOptions = sortedVideos,
@@ -605,6 +909,164 @@ class MediaExtractorEngine {
                 platformName = "TikTok",
                 videoOptions = videos,
                 audioOptions = audios
+            )
+        }.getOrNull()
+    }
+
+    // --- X / Twitter Extractor (fxtwitter / vxtwitter API) ---
+
+    private fun extractTwitterMedia(sourceUrl: String): ExtractedMediaInfo? {
+        return runCatching {
+            val path = Uri.parse(sourceUrl).path ?: return null
+            val endpoints = listOf(
+                "https://api.fxtwitter.com$path",
+                "https://api.vxtwitter.com$path"
+            )
+            for (apiUrl in endpoints) {
+                val req = Request.Builder()
+                    .url(apiUrl)
+                    .header("User-Agent", MOBILE_UA)
+                    .get()
+                    .build()
+                val body = httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+                }
+                if (body.isBlank()) continue
+                val root = JSONObject(body)
+                val tweet = root.optJSONObject("tweet") ?: root
+                val title = tweet.optString("text").takeIf { it.isNotBlank() }?.take(100) ?: "X Video"
+                val author = tweet.optJSONObject("author")?.optString("name")
+                    ?: tweet.optString("user_name").ifBlank { "X / Twitter" }
+
+                val videoList = mutableListOf<MediaQualityOption>()
+                var thumb: String? = null
+
+                // fxtwitter format
+                val mediaVideos = tweet.optJSONObject("media")?.optJSONArray("videos")
+                if (mediaVideos != null && mediaVideos.length() > 0) {
+                    val v = mediaVideos.optJSONObject(0)
+                    thumb = v?.optString("thumbnail_url")?.takeIf { it.startsWith("http") }
+                    val variants = v?.optJSONArray("variants")
+                    if (variants != null) {
+                        for (i in 0 until variants.length()) {
+                            val item = variants.optJSONObject(i) ?: continue
+                            val url = item.optString("url").takeIf { it.startsWith("http") } ?: continue
+                            val ct = item.optString("content_type")
+                            if (!ct.contains("mp4", true)) continue
+                            val bps = item.optInt("bitrate", 0)
+                            val label = inferResolutionTag(url)
+                            videoList.add(
+                                MediaQualityOption(
+                                    id = UUID.randomUUID().toString(),
+                                    label = "$label (MP4)",
+                                    streamUrl = url,
+                                    mimeType = "video/mp4",
+                                    resolutionLabel = label,
+                                    bitrateKbps = bps / 1000,
+                                    outputFormat = MediaOutputFormat.VIDEO_MP4,
+                                    badge = "MP4"
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // vxtwitter format fallback
+                if (videoList.isEmpty()) {
+                    val mediaUrls = tweet.optJSONArray("media_extended")
+                    if (mediaUrls != null) {
+                        for (i in 0 until mediaUrls.length()) {
+                            val m = mediaUrls.optJSONObject(i) ?: continue
+                            val url = m.optString("url").takeIf { it.startsWith("http") } ?: continue
+                            if (thumb == null) thumb = m.optString("thumbnail_url").takeIf { it.startsWith("http") }
+                            if (m.optString("type") == "video" || url.contains(".mp4")) {
+                                videoList.add(
+                                    MediaQualityOption(
+                                        id = UUID.randomUUID().toString(),
+                                        label = "HD Video (MP4)",
+                                        streamUrl = url,
+                                        mimeType = "video/mp4",
+                                        resolutionLabel = "720p HD",
+                                        outputFormat = MediaOutputFormat.VIDEO_MP4,
+                                        badge = "MP4"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val sorted = videoList.distinctBy { it.streamUrl }.sortedByDescending { it.bitrateKbps }
+                if (sorted.isNotEmpty()) {
+                    return@runCatching ExtractedMediaInfo(
+                        sourceUrl = sourceUrl,
+                        title = title,
+                        authorOrSite = author,
+                        thumbnailUrl = thumb,
+                        durationSeconds = 0L,
+                        platformName = "X / Twitter",
+                        videoOptions = sorted,
+                        audioOptions = buildAudioOptionsFromStream(sorted.first().streamUrl, false, -1L)
+                    )
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    // --- Reddit Extractor ---
+
+    private fun extractRedditMedia(sourceUrl: String): ExtractedMediaInfo? {
+        return runCatching {
+            val clean = sourceUrl.substringBefore("?").trimEnd('/')
+            val req = Request.Builder()
+                .url("$clean.json")
+                .header("User-Agent", MOBILE_UA)
+                .get()
+                .build()
+            val body = httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body?.string().orEmpty()
+            }
+            val arr = JSONArray(body)
+            val post = arr.optJSONObject(0)
+                ?.optJSONObject("data")
+                ?.optJSONArray("children")
+                ?.optJSONObject(0)
+                ?.optJSONObject("data") ?: return null
+            val title = post.optString("title").takeIf { it.isNotBlank() } ?: "Reddit Video"
+            val redditVideo = post.optJSONObject("secure_media")?.optJSONObject("reddit_video")
+                ?: post.optJSONObject("media")?.optJSONObject("reddit_video")
+                ?: return null
+            val fallbackUrl = redditVideo.optString("fallback_url").takeIf { it.startsWith("http") } ?: return null
+            val hlsUrl = redditVideo.optString("hls_url").takeIf { it.startsWith("http") }
+            val thumb = post.optString("thumbnail").takeIf { it.startsWith("http") }
+            val videos = mutableListOf<MediaQualityOption>()
+            if (hlsUrl != null) {
+                videos.addAll(parseHlsMasterPlaylist(hlsUrl))
+            }
+            if (videos.isEmpty()) {
+                videos.add(
+                    MediaQualityOption(
+                        id = UUID.randomUUID().toString(),
+                        label = "HD Video (MP4)",
+                        streamUrl = fallbackUrl,
+                        mimeType = "video/mp4",
+                        resolutionLabel = "720p HD",
+                        outputFormat = MediaOutputFormat.VIDEO_MP4,
+                        badge = "MP4"
+                    )
+                )
+            }
+            ExtractedMediaInfo(
+                sourceUrl = sourceUrl,
+                title = title,
+                authorOrSite = "Reddit",
+                thumbnailUrl = thumb,
+                durationSeconds = redditVideo.optLong("duration", 0L),
+                platformName = "Reddit",
+                videoOptions = videos,
+                audioOptions = buildAudioOptionsFromStream(videos.first().streamUrl, videos.first().isHls, -1L)
             )
         }.getOrNull()
     }
