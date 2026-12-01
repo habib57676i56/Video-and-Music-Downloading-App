@@ -36,8 +36,8 @@
             android:name=".QuickShareDownloadActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:launchMode="singleInstance"
-            android:taskAffinity=""
+            android:noHistory="true"
+            android:launchMode="standard"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:theme="@style/Theme.MediaFlow.TranslucentSheet">
             <intent-filter>

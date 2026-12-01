@@ -1,17 +1,20 @@
 package com.example
 
-import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -61,24 +66,29 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ExtractedMediaInfo
 import com.example.data.model.MediaOutputFormat
 import com.example.data.model.UrlAnalysisResult
 import com.example.data.preferences.UserSettings
 import com.example.engine.DownloadCoordinator
+import com.example.engine.MediaExtractorEngine
 import com.example.ui.components.QualitySelectionContent
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.stringsFor
 import com.example.ui.theme.MediaFlowTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Floating translucent share-sheet overlay activity.
- * Lets the user share a link from any video/social app and immediately pick MP3 or Video + resolution
- * without ever leaving the app they are watching.
+ * Runs directly on top of the app the user is currently watching without switching away.
+ * Includes both fast HTTP extraction AND an embedded silent WebView stream sniffer so
+ * social/video links resolve right inside the floating sheet without leaving the current app.
  */
 class QuickShareDownloadActivity : ComponentActivity() {
 
@@ -90,7 +100,7 @@ class QuickShareDownloadActivity : ComponentActivity() {
         sharedTextState.value = extractSharedText(intent)
 
         if (sharedTextState.value.isNullOrBlank()) {
-            finish()
+            finishQuietly()
             return
         }
 
@@ -121,9 +131,9 @@ class QuickShareDownloadActivity : ComponentActivity() {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                             }
                             startActivity(browserIntent)
-                            finish()
+                            finishQuietly()
                         },
-                        onClose = { finish() }
+                        onClose = { finishQuietly() }
                     )
                 }
             }
@@ -139,6 +149,12 @@ class QuickShareDownloadActivity : ComponentActivity() {
         }
     }
 
+    private fun finishQuietly() {
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
     private fun extractSharedText(intent: Intent?): String? {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             return intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -149,11 +165,13 @@ class QuickShareDownloadActivity : ComponentActivity() {
 
 private sealed class QuickShareState {
     data object Analyzing : QuickShareState()
+    data class BackgroundSniffing(val url: String, val platformName: String) : QuickShareState()
     data class Ready(val info: ExtractedMediaInfo) : QuickShareState()
     data class NeedsBrowser(val url: String, val platformName: String) : QuickShareState()
     data object Error : QuickShareState()
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun QuickShareSheetScreen(
     rawSharedText: String,
@@ -169,11 +187,6 @@ private fun QuickShareSheetScreen(
     var uiState by remember { mutableStateOf<QuickShareState>(QuickShareState.Analyzing) }
     var selectedFormat by remember(settings.defaultFormat) { mutableStateOf(settings.defaultFormat) }
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-        onResult = { }
-    )
-
     BackHandler(onBack = onClose)
 
     LaunchedEffect(rawSharedText, settings.useDesktopUserAgent) {
@@ -188,10 +201,22 @@ private fun QuickShareSheetScreen(
                 uiState = QuickShareState.Ready(result.info)
             }
             is UrlAnalysisResult.NeedsBrowserSniffing -> {
-                uiState = QuickShareState.NeedsBrowser(result.url, result.platformName)
+                // First try silent headless WebView sniffing right inside this overlay (no leaving current app!)
+                uiState = QuickShareState.BackgroundSniffing(result.url, result.platformName)
             }
             is UrlAnalysisResult.Error -> {
                 uiState = QuickShareState.Error
+            }
+        }
+    }
+
+    // Timeout watcher for silent WebView sniffing
+    val sniffingState = uiState as? QuickShareState.BackgroundSniffing
+    LaunchedEffect(sniffingState?.url) {
+        if (sniffingState != null) {
+            delay(8500L)
+            if (uiState is QuickShareState.BackgroundSniffing) {
+                uiState = QuickShareState.NeedsBrowser(sniffingState.url, sniffingState.platformName)
             }
         }
     }
@@ -207,6 +232,36 @@ private fun QuickShareSheetScreen(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
+        // Silent 1dp WebView sniffer active only while BackgroundSniffing
+        if (sniffingState != null) {
+            SilentOverlayStreamSniffer(
+                targetUrl = sniffingState.url,
+                useDesktopUa = settings.useDesktopUserAgent,
+                onStreamCaptured = { streamUrl, pageTitle, mime ->
+                    if (uiState is QuickShareState.BackgroundSniffing) {
+                        scope.launch {
+                            val info = withContext(Dispatchers.IO) {
+                                app.extractorEngine.buildInfoFromDirectStream(
+                                    sourceUrl = sniffingState.url,
+                                    streamUrl = streamUrl,
+                                    mimeType = mime,
+                                    contentLength = -1L,
+                                    platform = sniffingState.platformName,
+                                    explicitTitle = pageTitle
+                                )
+                            }
+                            selectedFormat = if (info.videoOptions.isEmpty() && info.audioOptions.isNotEmpty()) {
+                                MediaOutputFormat.AUDIO_MP3
+                            } else {
+                                settings.defaultFormat
+                            }
+                            uiState = QuickShareState.Ready(info)
+                        }
+                    }
+                }
+            )
+        }
+
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -218,11 +273,10 @@ private fun QuickShareSheetScreen(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { /* consume clicks inside sheet */ }
+                    onClick = { }
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Sheet Handle & Quick Header
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -274,7 +328,7 @@ private fun QuickShareSheetScreen(
                 }
 
                 when (val state = uiState) {
-                    is QuickShareState.Analyzing -> {
+                    is QuickShareState.Analyzing, is QuickShareState.BackgroundSniffing -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -306,15 +360,7 @@ private fun QuickShareSheetScreen(
                             turboThreads = settings.turboThreads,
                             onSelectFormat = { selectedFormat = it },
                             onDownloadOption = { option ->
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.POST_NOTIFICATIONS
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (!granted) {
-                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                }
+                                // No extra permission dialogs or Activity switches here: stay over current app!
                                 scope.launch {
                                     when (app.downloadCoordinator.enqueueDownload(state.info, option)) {
                                         is DownloadCoordinator.EnqueueOutcome.Started -> {
@@ -429,5 +475,122 @@ private fun QuickShareSheetScreen(
                 }
             }
         }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun SilentOverlayStreamSniffer(
+    targetUrl: String,
+    useDesktopUa: Boolean,
+    onStreamCaptured: (streamUrl: String, pageTitle: String, mimeType: String) -> Unit
+) {
+    var webViewHolder by remember { mutableStateOf<WebView?>(null) }
+    var captured by remember(targetUrl) { mutableStateOf(false) }
+
+    DisposableEffect(targetUrl) {
+        onDispose {
+            webViewHolder?.let { wv ->
+                wv.stopLoading()
+                wv.destroy()
+            }
+        }
+    }
+
+    LaunchedEffect(webViewHolder, targetUrl) {
+        val jsScan = """
+            (function() {
+                var urls = [];
+                document.querySelectorAll('video, audio, source').forEach(function(el) {
+                    var src = el.currentSrc || el.src || el.getAttribute('src');
+                    if (src && src.startsWith('http')) urls.push(src);
+                });
+                return JSON.stringify(urls);
+            })();
+        """.trimIndent()
+
+        repeat(6) {
+            delay(1300L)
+            if (captured) return@LaunchedEffect
+            val wv = webViewHolder ?: return@repeat
+            val pageTitle = wv.title.orEmpty()
+            wv.evaluateJavascript(jsScan) { raw ->
+                if (!captured && !raw.isNullOrBlank() && raw != "null") {
+                    val cleaned = raw.trim('"').replace("\\\"", "\"")
+                    val firstUrl = Regex("""https?://[^"\s,\]]+""").find(cleaned)?.value?.replace("\\/", "/")
+                    if (!firstUrl.isNullOrBlank() && !firstUrl.startsWith("blob:")) {
+                        captured = true
+                        onStreamCaptured(firstUrl, pageTitle, guessMime(firstUrl))
+                    }
+                }
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            WebView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(1, 1)
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    userAgentString = if (useDesktopUa) MediaExtractorEngine.DESKTOP_UA else MediaExtractorEngine.MOBILE_UA
+                }
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val reqUrl = request?.url?.toString().orEmpty()
+                        val accept = request?.requestHeaders?.get("Accept").orEmpty()
+                        if (!captured && isMediaStreamRequest(reqUrl, accept)) {
+                            captured = true
+                            val title = view?.title.orEmpty()
+                            view?.post {
+                                onStreamCaptured(reqUrl, title, guessMime(reqUrl))
+                            }
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+                }
+                loadUrl(targetUrl)
+                webViewHolder = this
+            }
+        },
+        modifier = Modifier
+            .size(1.dp)
+            .alpha(0f)
+    )
+}
+
+private fun isMediaStreamRequest(url: String, acceptHeader: String): Boolean {
+    val clean = url.lowercase().substringBefore("?")
+    if (clean.endsWith(".ts") || clean.endsWith(".m4s") || clean.endsWith(".vtt") || clean.endsWith(".js") || clean.endsWith(".css")) {
+        return false
+    }
+    return clean.endsWith(".mp4") ||
+        clean.endsWith(".m3u8") ||
+        clean.endsWith(".mp3") ||
+        clean.endsWith(".m4a") ||
+        clean.endsWith(".aac") ||
+        url.contains(".m3u8?", ignoreCase = true) ||
+        url.contains(".mp4?", ignoreCase = true) ||
+        url.contains("mime=video", ignoreCase = true) ||
+        url.contains("mime=audio", ignoreCase = true) ||
+        acceptHeader.startsWith("video/") ||
+        acceptHeader.startsWith("audio/")
+}
+
+private fun guessMime(url: String): String {
+    val clean = url.lowercase().substringBefore("?")
+    return when {
+        clean.endsWith(".m3u8") || url.contains(".m3u8?") -> "application/vnd.apple.mpegurl"
+        clean.endsWith(".mp3") -> "audio/mpeg"
+        clean.endsWith(".m4a") || clean.endsWith(".aac") -> "audio/mp4"
+        clean.endsWith(".webm") -> "video/webm"
+        else -> "video/mp4"
     }
 }

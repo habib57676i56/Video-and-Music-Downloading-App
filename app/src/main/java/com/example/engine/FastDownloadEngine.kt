@@ -31,6 +31,9 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class FastDownloadEngine(
     private val context: Context,
@@ -43,6 +46,8 @@ class FastDownloadEngine(
         val supportsRanges: Boolean,
         val contentType: String
     )
+
+    private class FallbackToSingleStreamException : Exception()
 
     suspend fun download(
         item: DownloadEntity,
@@ -68,15 +73,31 @@ class FastDownloadEngine(
                 downloadHlsStream(item, workDir, rawTempFile, turboThreads, onProgressNotification)
             } else {
                 val probe = probeStream(item.streamUrl)
+                if (probe.contentType.startsWith("text/") || probe.contentType.contains("html")) {
+                    throw IllegalStateException("Stream URL returned webpage instead of media")
+                }
+
                 if (probe.supportsRanges && probe.totalBytes > 512 * 1024L && turboThreads > 1) {
-                    downloadMultiChunk(
-                        item = item,
-                        totalBytes = probe.totalBytes,
-                        threads = turboThreads,
-                        workDir = workDir,
-                        outputFile = rawTempFile,
-                        onProgressNotification = onProgressNotification
-                    )
+                    try {
+                        downloadMultiChunk(
+                            item = item,
+                            totalBytes = probe.totalBytes,
+                            threads = turboThreads,
+                            workDir = workDir,
+                            outputFile = rawTempFile,
+                            onProgressNotification = onProgressNotification
+                        )
+                    } catch (_: FallbackToSingleStreamException) {
+                        // Server ignored Range or returned 200 instead of 206: clean parts and stream cleanly
+                        workDir.listFiles()?.filter { it.name.startsWith("part_") }?.forEach { it.delete() }
+                        rawTempFile.delete()
+                        downloadSingleStream(
+                            item = item,
+                            knownLength = probe.totalBytes,
+                            outputFile = rawTempFile,
+                            onProgressNotification = onProgressNotification
+                        )
+                    }
                 } else {
                     downloadSingleStream(
                         item = item,
@@ -91,32 +112,67 @@ class FastDownloadEngine(
                 throw CancellationException("Download canceled")
             }
 
-            // Convert/extract audio if user requested AUDIO_MP3 from a video stream
-            var finalSourceFile = rawTempFile
-            var finalMimeType = item.mimeType
-            var finalExtension = inferExtension(item.outputFormat, item.streamUrl, finalMimeType)
+            if (VideoRemuxer.isLikelyHtmlOrText(rawTempFile)) {
+                throw IllegalStateException("Downloaded data is not a valid video or audio file")
+            }
 
-            if (item.outputFormat == MediaOutputFormat.AUDIO_MP3 && !isAlreadyAudioFile(item.streamUrl, item.mimeType)) {
-                repository.updateProgress(
-                    id = item.id,
-                    downloadedBytes = rawTempFile.length(),
-                    totalBytes = rawTempFile.length(),
-                    speedBytesPerSec = 0L,
-                    status = DownloadStatus.CONVERTING_AUDIO.name,
-                    activeThreads = 1
-                )
-                val extractedAudio = File(workDir, "extracted_audio.m4a")
-                val extractedOk = AudioExtractor.extractAudioFromMediaFile(rawTempFile, extractedAudio)
-                if (extractedOk) {
+            var finalSourceFile = rawTempFile
+            var finalMimeType: String
+            var finalExtension: String
+
+            if (item.outputFormat == MediaOutputFormat.AUDIO_MP3) {
+                if (!isAlreadyAudioFile(item.streamUrl, item.mimeType)) {
+                    repository.updateProgress(
+                        id = item.id,
+                        downloadedBytes = rawTempFile.length(),
+                        totalBytes = rawTempFile.length(),
+                        speedBytesPerSec = 0L,
+                        status = DownloadStatus.CONVERTING_AUDIO.name,
+                        activeThreads = 1
+                    )
+                    val extractedAudio = File(workDir, "extracted_audio.m4a")
+                    val extractedOk = AudioExtractor.extractAudioFromMediaFile(rawTempFile, extractedAudio)
+                    if (!extractedOk) {
+                        throw IllegalStateException("Could not extract audio track from stream")
+                    }
                     finalSourceFile = extractedAudio
                     finalMimeType = "audio/mp4"
                     finalExtension = "m4a"
+                } else {
+                    val ext = inferExtension(MediaOutputFormat.AUDIO_MP3, item.streamUrl, item.mimeType)
+                    finalExtension = ext
+                    finalMimeType = if (ext == "mp3") "audio/mpeg" else "audio/mp4"
                 }
-            } else if (item.outputFormat == MediaOutputFormat.AUDIO_MP3) {
-                finalMimeType = if (finalExtension == "mp3") "audio/mpeg" else "audio/mp4"
             } else {
-                finalMimeType = "video/mp4"
-                finalExtension = "mp4"
+                // Ensure Video output is a genuine Gallery-compatible MP4 container (never raw MPEG-TS)
+                val needsRemuxToMp4 = isHls || VideoRemuxer.isMpegTsFile(rawTempFile)
+                if (needsRemuxToMp4) {
+                    repository.updateProgress(
+                        id = item.id,
+                        downloadedBytes = rawTempFile.length(),
+                        totalBytes = rawTempFile.length(),
+                        speedBytesPerSec = 0L,
+                        status = DownloadStatus.CONVERTING_AUDIO.name,
+                        activeThreads = 1
+                    )
+                    val remuxedMp4 = File(workDir, "remuxed_video.mp4")
+                    val remuxOk = VideoRemuxer.remuxToValidMp4(rawTempFile, remuxedMp4)
+                    if (remuxOk) {
+                        finalSourceFile = remuxedMp4
+                        finalMimeType = "video/mp4"
+                        finalExtension = "mp4"
+                    } else {
+                        throw IllegalStateException("Stream container could not be converted to MP4")
+                    }
+                } else {
+                    finalExtension = inferExtension(MediaOutputFormat.VIDEO_MP4, item.streamUrl, item.mimeType)
+                    finalMimeType = if (finalExtension == "webm") "video/webm" else "video/mp4"
+                }
+
+                // Final track check so Gallery never gets a corrupt file
+                if (!VideoRemuxer.hasValidMediaTrack(finalSourceFile, requireVideo = true)) {
+                    throw IllegalStateException("Video file validation failed (unsupported codec or corrupt stream)")
+                }
             }
 
             val cleanBaseName = sanitizeFileName(item.title).ifBlank { "media_${System.currentTimeMillis()}" }
@@ -138,7 +194,6 @@ class FastDownloadEngine(
                 fileName = finalFileName,
                 completedAt = System.currentTimeMillis()
             )
-            // Cleanup temp chunks
             workDir.deleteRecursively()
         } catch (ce: CancellationException) {
             throw ce
@@ -152,10 +207,9 @@ class FastDownloadEngine(
     }
 
     private fun probeStream(url: String): ProbeInfo {
-        // First try a 1-byte Range GET, which reliably reveals Accept-Ranges & total length on CDNs
         val rangeReq = Request.Builder()
             .url(url)
-            .header("User-Agent", MediaExtractorEngine.DESKTOP_UA)
+            .header("User-Agent", MediaExtractorEngine.MOBILE_UA)
             .header("Range", "bytes=0-0")
             .get()
             .build()
@@ -191,12 +245,10 @@ class FastDownloadEngine(
         val totalDownloaded = AtomicLong(0L)
         val partFiles = Array(chunkCount) { idx -> File(workDir, "part_$idx.tmp") }
 
-        // Pre-account already downloaded bytes for fast resume
         partFiles.forEach { part ->
             if (part.exists()) totalDownloaded.addAndGet(part.length())
         }
 
-        // Progress & speed reporter coroutine
         val tickerJob = launch(Dispatchers.IO) {
             var lastBytes = totalDownloaded.get()
             var lastTime = System.currentTimeMillis()
@@ -236,25 +288,35 @@ class FastDownloadEngine(
                 async(Dispatchers.IO) {
                     val start = index * chunkSize
                     val end = if (index == chunkCount - 1) totalBytes - 1 else (start + chunkSize - 1)
+                    val expectedChunkLen = end - start + 1
                     val partFile = partFiles[index]
                     val existing = if (partFile.exists()) partFile.length() else 0L
-                    val resumeStart = start + existing
-                    if (resumeStart > end) return@async
+                    if (existing == expectedChunkLen) return@async
+                    val resumeStart = if (existing in 1 until expectedChunkLen) start + existing else start
+                    val appendMode = resumeStart > start
 
                     val req = Request.Builder()
                         .url(item.streamUrl)
-                        .header("User-Agent", MediaExtractorEngine.DESKTOP_UA)
+                        .header("User-Agent", MediaExtractorEngine.MOBILE_UA)
                         .header("Range", "bytes=$resumeStart-$end")
                         .get()
                         .build()
 
                     httpClient.newCall(req).execute().use { response ->
-                        if (!response.isSuccessful && response.code != 206) {
+                        val ct = response.header("Content-Type").orEmpty().lowercase()
+                        if (ct.startsWith("text/") || ct.contains("html")) {
+                            throw IllegalStateException("Server returned HTML instead of media")
+                        }
+                        // CRITICAL: Must be 206 Partial Content! If server returned 200 OK, fall back to single stream
+                        if (response.code == 200) {
+                            throw FallbackToSingleStreamException()
+                        }
+                        if (response.code != 206) {
                             throw IllegalStateException("HTTP ${response.code} on chunk $index")
                         }
                         val bodyStream = response.body?.byteStream()
                             ?: throw IllegalStateException("Empty body on chunk $index")
-                        FileOutputStream(partFile, existing > 0L).use { out ->
+                        FileOutputStream(partFile, appendMode).use { out ->
                             val buffer = ByteArray(64 * 1024)
                             while (currentCoroutineContext().isActive) {
                                 val read = bodyStream.read(buffer)
@@ -264,6 +326,10 @@ class FastDownloadEngine(
                             }
                         }
                     }
+
+                    if (partFile.length() != expectedChunkLen) {
+                        throw FallbackToSingleStreamException()
+                    }
                 }
             }
             chunkTasks.awaitAll()
@@ -271,7 +337,6 @@ class FastDownloadEngine(
             tickerJob.cancel()
         }
 
-        // Assemble parts sequentially into rawTempFile
         FileOutputStream(outputFile, false).use { out ->
             val buf = ByteArray(128 * 1024)
             partFiles.forEach { part ->
@@ -298,12 +363,16 @@ class FastDownloadEngine(
         val existing = if (outputFile.exists()) outputFile.length() else 0L
         val reqBuilder = Request.Builder()
             .url(item.streamUrl)
-            .header("User-Agent", MediaExtractorEngine.DESKTOP_UA)
+            .header("User-Agent", MediaExtractorEngine.MOBILE_UA)
         if (existing > 0L && knownLength > existing) {
             reqBuilder.header("Range", "bytes=$existing-")
         }
 
         httpClient.newCall(reqBuilder.get().build()).execute().use { response ->
+            val ct = response.header("Content-Type").orEmpty().lowercase()
+            if (ct.startsWith("text/") || ct.contains("html")) {
+                throw IllegalStateException("Stream returned HTML instead of media")
+            }
             if (!response.isSuccessful && response.code != 206) {
                 throw IllegalStateException("HTTP ${response.code}")
             }
@@ -369,7 +438,7 @@ class FastDownloadEngine(
     ) = coroutineScope {
         val playlistReq = Request.Builder()
             .url(item.streamUrl)
-            .header("User-Agent", MediaExtractorEngine.DESKTOP_UA)
+            .header("User-Agent", MediaExtractorEngine.MOBILE_UA)
             .get()
             .build()
         val playlistBody = httpClient.newCall(playlistReq).execute().use { resp ->
@@ -377,7 +446,6 @@ class FastDownloadEngine(
             resp.body?.string().orEmpty()
         }
 
-        // If this points to a master playlist, pick the first/highest stream variant
         val mediaPlaylistUrl = if (playlistBody.contains("#EXT-X-STREAM-INF")) {
             val firstVariant = playlistBody.lines()
                 .map { it.trim() }
@@ -393,14 +461,31 @@ class FastDownloadEngine(
             playlistBody
         } else {
             httpClient.newCall(
-                Request.Builder().url(mediaPlaylistUrl).header("User-Agent", MediaExtractorEngine.DESKTOP_UA).get().build()
+                Request.Builder().url(mediaPlaylistUrl).header("User-Agent", MediaExtractorEngine.MOBILE_UA).get().build()
             ).execute().use { it.body?.string().orEmpty() }
         }
 
+        var aesKeyBytes: ByteArray? = null
+        var aesIvBytes: ByteArray? = null
         val segmentUrls = mutableListOf<String>()
+
         mediaPlaylistText.lines().forEach { rawLine ->
             val line = rawLine.trim()
-            if (line.startsWith("#EXT-X-MAP:")) {
+            if (line.startsWith("#EXT-X-KEY:") && line.contains("METHOD=AES-128", ignoreCase = true)) {
+                val keyUri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1)
+                if (keyUri != null) {
+                    val resolvedKeyUrl = URL(URL(mediaPlaylistUrl), keyUri).toString()
+                    aesKeyBytes = runCatching {
+                        httpClient.newCall(
+                            Request.Builder().url(resolvedKeyUrl).header("User-Agent", MediaExtractorEngine.MOBILE_UA).get().build()
+                        ).execute().use { it.body?.bytes() }
+                    }.getOrNull()
+                    val ivHex = Regex("""IV=0x([0-9a-fA-F]+)""").find(line)?.groupValues?.get(1)
+                    if (ivHex != null && ivHex.length == 32) {
+                        aesIvBytes = ivHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                    }
+                }
+            } else if (line.startsWith("#EXT-X-MAP:")) {
                 val initUri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1)
                 if (initUri != null) {
                     segmentUrls.add(URL(URL(mediaPlaylistUrl), initUri).toString())
@@ -464,21 +549,19 @@ class FastDownloadEngine(
                         }
                         val req = Request.Builder()
                             .url(segUrl)
-                            .header("User-Agent", MediaExtractorEngine.DESKTOP_UA)
+                            .header("User-Agent", MediaExtractorEngine.MOBILE_UA)
                             .get()
                             .build()
                         httpClient.newCall(req).execute().use { resp ->
                             if (!resp.isSuccessful) throw IllegalStateException("Segment HTTP ${resp.code}")
-                            val stream = resp.body?.byteStream() ?: return@use
-                            FileOutputStream(segFile).use { out ->
-                                val buf = ByteArray(32 * 1024)
-                                while (currentCoroutineContext().isActive) {
-                                    val r = stream.read(buf)
-                                    if (r == -1) break
-                                    out.write(buf, 0, r)
-                                    downloadedBytes.addAndGet(r.toLong())
-                                }
+                            val rawBytes = resp.body?.bytes() ?: ByteArray(0)
+                            val finalBytes = if (aesKeyBytes != null) {
+                                decryptAes128Segment(rawBytes, aesKeyBytes!!, aesIvBytes, idx)
+                            } else {
+                                rawBytes
                             }
+                            FileOutputStream(segFile).use { it.write(finalBytes) }
+                            downloadedBytes.addAndGet(finalBytes.size.toLong())
                         }
                         completedSegments.incrementAndGet()
                     }
@@ -505,6 +588,23 @@ class FastDownloadEngine(
         }
     }
 
+    private fun decryptAes128Segment(
+        encrypted: ByteArray,
+        key: ByteArray,
+        explicitIv: ByteArray?,
+        sequenceIndex: Int
+    ): ByteArray {
+        val iv = explicitIv ?: ByteArray(16).apply {
+            this[12] = ((sequenceIndex shr 24) and 0xFF).toByte()
+            this[13] = ((sequenceIndex shr 16) and 0xFF).toByte()
+            this[14] = ((sequenceIndex shr 8) and 0xFF).toByte()
+            this[15] = (sequenceIndex and 0xFF).toByte()
+        }
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        return cipher.doFinal(encrypted)
+    }
+
     private fun exportToPublicMediaStore(
         sourceFile: File,
         fileName: String,
@@ -524,10 +624,13 @@ class FastDownloadEngine(
                 "${Environment.DIRECTORY_MOVIES}/MediaFlow"
             }
 
+            val nowSec = System.currentTimeMillis() / 1000L
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.DATE_ADDED, nowSec)
+                put(MediaStore.MediaColumns.DATE_MODIFIED, nowSec)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
                 if (isAudio) {
                     put(MediaStore.Audio.Media.IS_MUSIC, 1)
@@ -552,7 +655,6 @@ class FastDownloadEngine(
             }
         }
 
-        // Fallback for API 24-28 (zero broad storage permissions needed via app external media dir)
         val dirType = if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
         val targetDir = File(context.getExternalFilesDir(dirType), "MediaFlow").apply { mkdirs() }
         val destFile = File(targetDir, fileName)
@@ -583,7 +685,7 @@ class FastDownloadEngine(
             }
         } else {
             when {
-                lower.endsWith(".webm") -> "webm"
+                lower.endsWith(".webm") || mimeType == "video/webm" -> "webm"
                 else -> "mp4"
             }
         }
