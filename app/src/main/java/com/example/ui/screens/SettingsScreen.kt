@@ -54,6 +54,7 @@ import com.example.data.preferences.PreferredVideoQuality
 import com.example.data.preferences.StudioBackdropStyle
 import com.example.data.preferences.UserSettings
 import com.example.engine.FormatUtils
+import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -94,6 +95,7 @@ fun SettingsScreen(
             Text(
                 text = strings.settingsTitle,
                 style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
                 fontWeight = FontWeight.Bold
             )
 
@@ -494,14 +496,9 @@ private fun SettingsSectionCard(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-        shape = RoundedCornerShape(20.dp),
-        tonalElevation = 2.dp,
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-        ),
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(22.dp),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

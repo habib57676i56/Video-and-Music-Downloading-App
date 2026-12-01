@@ -38,8 +38,6 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -72,6 +70,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.model.DownloadStatus
 import com.example.ui.MediaFlowViewModel
+import com.example.ui.components.GlassNavDestination
+import com.example.ui.components.LiquidGlassFloatingNavBar
 import com.example.ui.components.MediaPlayerDialog
 import com.example.ui.components.QualitySelectionSheet
 import com.example.ui.i18n.AppLanguage
@@ -125,14 +125,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-private data class NavDestinationItem(
-    val route: String,
-    val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
-    val badgeCount: Int = 0
-)
 
 @Composable
 fun MediaFlowAppRoot(viewModel: MediaFlowViewModel) {
@@ -212,27 +204,27 @@ fun MediaFlowAppRoot(viewModel: MediaFlowViewModel) {
     }
 
     val navItems = listOf(
-        NavDestinationItem(
+        GlassNavDestination(
             route = ROUTE_HOME,
             label = strings.tabHome,
             selectedIcon = Icons.Rounded.Download,
             unselectedIcon = Icons.Outlined.Download
         ),
-        NavDestinationItem(
+        GlassNavDestination(
             route = ROUTE_BROWSER,
             label = strings.tabBrowser,
             selectedIcon = Icons.Rounded.Language,
             unselectedIcon = Icons.Outlined.Language,
             badgeCount = sniffedStreams.size
         ),
-        NavDestinationItem(
+        GlassNavDestination(
             route = ROUTE_DOWNLOADS,
             label = strings.tabDownloads,
             selectedIcon = Icons.Rounded.Folder,
             unselectedIcon = Icons.Outlined.Folder,
             badgeCount = activeDownloads.size
         ),
-        NavDestinationItem(
+        GlassNavDestination(
             route = ROUTE_SETTINGS,
             label = strings.tabSettings,
             selectedIcon = Icons.Rounded.Settings,
@@ -251,89 +243,57 @@ fun MediaFlowAppRoot(viewModel: MediaFlowViewModel) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavRail = maxWidth >= 600.dp
 
-                // Atmospheric Studio Backdrop behind all screens
-                if (settings.darkMode) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_studio_bg),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
+                // Classy Liquid Glass Twilight Silk Wallpaper behind all screens
+                Image(
+                    painter = painterResource(id = R.drawable.img_liquid_bg),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (settings.darkMode) {
                                 Brush.verticalGradient(
                                     listOf(
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.36f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.54f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.72f)
                                     )
                                 )
-                            )
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
+                            } else {
                                 Brush.verticalGradient(
                                     listOf(
-                                        MaterialTheme.colorScheme.background,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
-                                        MaterialTheme.colorScheme.background
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.68f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.84f)
                                     )
                                 )
-                            )
-                    )
-                }
+                            }
+                        )
+                )
 
                 Scaffold(
                     containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     bottomBar = {
                         if (!useNavRail) {
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
-                            ) {
-                                navItems.forEach { item ->
-                                    val selected = currentRoute == item.route
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = {
-                                            navController.navigate(item.route) {
-                                                popUpTo(navController.graph.findStartDestination().id) {
-                                                    saveState = true
-                                                }
-                                                launchSingleTop = true
-                                                restoreState = true
-                                            }
-                                        },
-                                        icon = {
-                                            BadgedBox(
-                                                badge = {
-                                                    if (item.badgeCount > 0) {
-                                                        Badge { Text("${item.badgeCount}") }
-                                                    }
-                                                }
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                                    contentDescription = item.label
-                                                )
-                                            }
-                                        },
-                                        label = {
-                                            Text(
-                                                text = item.label,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("nav_${item.route}")
-                                    )
+                            LiquidGlassFloatingNavBar(
+                                items = navItems,
+                                currentRoute = currentRoute,
+                                onNavigate = { route ->
+                                    navController.navigate(route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
                                 }
-                            }
+                            )
                         }
                     }
                 ) { innerPadding ->
@@ -344,7 +304,8 @@ fun MediaFlowAppRoot(viewModel: MediaFlowViewModel) {
                     ) {
                         if (useNavRail) {
                             NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surface,
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.76f),
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.fillMaxHeight()
                             ) {
                                 navItems.forEach { item ->

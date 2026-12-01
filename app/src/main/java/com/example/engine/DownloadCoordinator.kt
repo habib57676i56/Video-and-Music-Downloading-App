@@ -78,7 +78,8 @@ class DownloadCoordinator(
             isHls = option.isHls,
             targetBitrateKbps = option.bitrateKbps,
             createdAt = System.currentTimeMillis(),
-            completedAt = null
+            completedAt = null,
+            separateAudioUrl = option.separateAudioUrl
         )
 
         repository.upsert(entity)

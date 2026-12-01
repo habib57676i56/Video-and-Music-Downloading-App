@@ -144,9 +144,27 @@ class FastDownloadEngine(
                     finalMimeType = if (ext == "mp3") "audio/mpeg" else "audio/mp4"
                 }
             } else {
-                // Ensure Video output is a genuine Gallery-compatible MP4 container (never raw MPEG-TS)
-                val needsRemuxToMp4 = isHls || VideoRemuxer.isMpegTsFile(rawTempFile)
-                if (needsRemuxToMp4) {
+                val sepAudioUrl = item.separateAudioUrl
+                if (!sepAudioUrl.isNullOrBlank()) {
+                    // Adaptive 1080p / 2K / 4K: download separate audio stream and mux with video
+                    val sepAudioFile = File(workDir, "separate_audio.m4a")
+                    val sepAudioProbe = probeStream(sepAudioUrl)
+                    val audioItem = item.copy(
+                        streamUrl = sepAudioUrl,
+                        totalBytes = sepAudioProbe.totalBytes,
+                        isHls = false
+                    )
+                    if (sepAudioProbe.supportsRanges && sepAudioProbe.totalBytes > 256 * 1024L && turboThreads > 1) {
+                        runCatching {
+                            downloadMultiChunk(audioItem, sepAudioProbe.totalBytes, minOf(turboThreads, 4), workDir, sepAudioFile) {}
+                        }.onFailure {
+                            sepAudioFile.delete()
+                            downloadSingleStream(audioItem, sepAudioProbe.totalBytes, sepAudioFile) {}
+                        }
+                    } else {
+                        downloadSingleStream(audioItem, sepAudioProbe.totalBytes, sepAudioFile) {}
+                    }
+
                     repository.updateProgress(
                         id = item.id,
                         downloadedBytes = rawTempFile.length(),
@@ -155,18 +173,40 @@ class FastDownloadEngine(
                         status = DownloadStatus.CONVERTING_AUDIO.name,
                         activeThreads = 1
                     )
-                    val remuxedMp4 = File(workDir, "remuxed_video.mp4")
-                    val remuxOk = VideoRemuxer.remuxToValidMp4(rawTempFile, remuxedMp4)
-                    if (remuxOk) {
-                        finalSourceFile = remuxedMp4
+                    val muxedMp4 = File(workDir, "muxed_video.mp4")
+                    val muxOk = VideoRemuxer.muxVideoAndAudioToMp4(rawTempFile, sepAudioFile, muxedMp4)
+                    if (muxOk) {
+                        finalSourceFile = muxedMp4
                         finalMimeType = "video/mp4"
                         finalExtension = "mp4"
                     } else {
-                        throw IllegalStateException("Stream container could not be converted to MP4")
+                        throw IllegalStateException("Failed to merge HD video and audio tracks")
                     }
                 } else {
-                    finalExtension = inferExtension(MediaOutputFormat.VIDEO_MP4, item.streamUrl, item.mimeType)
-                    finalMimeType = if (finalExtension == "webm") "video/webm" else "video/mp4"
+                    // Ensure Video output is a genuine Gallery-compatible MP4 container (never raw MPEG-TS)
+                    val needsRemuxToMp4 = isHls || VideoRemuxer.isMpegTsFile(rawTempFile)
+                    if (needsRemuxToMp4) {
+                        repository.updateProgress(
+                            id = item.id,
+                            downloadedBytes = rawTempFile.length(),
+                            totalBytes = rawTempFile.length(),
+                            speedBytesPerSec = 0L,
+                            status = DownloadStatus.CONVERTING_AUDIO.name,
+                            activeThreads = 1
+                        )
+                        val remuxedMp4 = File(workDir, "remuxed_video.mp4")
+                        val remuxOk = VideoRemuxer.remuxToValidMp4(rawTempFile, remuxedMp4)
+                        if (remuxOk) {
+                            finalSourceFile = remuxedMp4
+                            finalMimeType = "video/mp4"
+                            finalExtension = "mp4"
+                        } else {
+                            throw IllegalStateException("Stream container could not be converted to MP4")
+                        }
+                    } else {
+                        finalExtension = inferExtension(MediaOutputFormat.VIDEO_MP4, item.streamUrl, item.mimeType)
+                        finalMimeType = if (finalExtension == "webm") "video/webm" else "video/mp4"
+                    }
                 }
 
                 // Final track check so Gallery never gets a corrupt file

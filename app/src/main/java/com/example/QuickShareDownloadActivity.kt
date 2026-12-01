@@ -74,6 +74,7 @@ import com.example.data.model.UrlAnalysisResult
 import com.example.data.preferences.UserSettings
 import com.example.engine.DownloadCoordinator
 import com.example.engine.MediaExtractorEngine
+import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.QualitySelectionContent
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
@@ -262,11 +263,10 @@ private fun QuickShareSheetScreen(
             )
         }
 
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            tonalElevation = 8.dp,
-            shadowElevation = 16.dp,
+        LiquidGlassSurface(
+            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+            glassAlpha = 0.86f,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
                 .widthIn(max = 620.dp)
                 .fillMaxWidth()

@@ -33,7 +33,8 @@ data class MediaQualityOption(
     val isHls: Boolean = false,
     val isAudioOnly: Boolean = false,
     val outputFormat: MediaOutputFormat = MediaOutputFormat.VIDEO_MP4,
-    val badge: String = ""
+    val badge: String = "",
+    val separateAudioUrl: String? = null
 )
 
 data class ExtractedMediaInfo(

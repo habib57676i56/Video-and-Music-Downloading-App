@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.engine.FormatUtils
 import com.example.ui.HomeAnalysisUiState
+import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -123,15 +124,21 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Hero Turbo Studio Banner
+            // Hero Turbo Studio Banner wrapped in Liquid Glass specular rim
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(26.dp))
                     .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                        shape = RoundedCornerShape(24.dp)
+                        width = 1.2.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.48f),
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                Color.White.copy(alpha = 0.14f)
+                            )
+                        ),
+                        shape = RoundedCornerShape(26.dp)
                     )
             ) {
                 Image(
@@ -232,13 +239,10 @@ fun HomeScreen(
             // Clipboard Auto-Detect Banner
             AnimatedVisibility(visible = !clipboardCandidate.isNullOrBlank()) {
                 clipboardCandidate?.let { clipUrl ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(16.dp),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                        ),
+                    LiquidGlassSurface(
+                        tintColor = MaterialTheme.colorScheme.primaryContainer,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -286,20 +290,10 @@ fun HomeScreen(
                 }
             }
 
-            // URL Input Card (Glassy surface)
-            Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                shape = RoundedCornerShape(22.dp),
-                tonalElevation = 4.dp,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    Brush.horizontalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
-                        )
-                    )
-                ),
+            // URL Input Card (Liquid Glass Surface)
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(24.dp),
+                accentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -531,14 +525,14 @@ fun HomeScreen(
                 else -> Unit
             }
 
-            // Quick Smart Browser CTA Card
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(20.dp),
+            // Quick Smart Browser CTA Card (Liquid Glass with interactive drag/spring)
+            LiquidGlassSurface(
+                shape = RoundedCornerShape(22.dp),
+                accentColor = MaterialTheme.colorScheme.secondary,
+                enableLiquidDrag = true,
+                onClick = { onOpenBrowser("https://www.google.com") },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .clickable { onOpenBrowser("https://www.google.com") }
                     .testTag("home_open_browser_card")
             ) {
                 Row(
@@ -550,7 +544,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f)),
+                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -564,6 +558,7 @@ fun HomeScreen(
                         Text(
                             text = strings.openSmartBrowser,
                             style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
@@ -580,6 +575,7 @@ fun HomeScreen(
                 Text(
                     text = strings.quickPlatformsTitle,
                     style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
@@ -594,17 +590,12 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     QuickPortals.forEach { portal ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                            ),
+                        LiquidGlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            enableLiquidDrag = true,
+                            onClick = { onOpenBrowser(portal.url) },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenBrowser(portal.url) }
                                 .testTag("portal_${portal.name}")
                         ) {
                             Row(
@@ -614,10 +605,11 @@ fun HomeScreen(
                             ) {
                                 Text(
                                     text = portal.name,
-                                    style = MaterialTheme.typography.labelLarge
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Surface(
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(

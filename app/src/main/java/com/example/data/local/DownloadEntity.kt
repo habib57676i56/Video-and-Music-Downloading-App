@@ -29,7 +29,8 @@ data class DownloadEntity(
     val isHls: Boolean,
     val targetBitrateKbps: Int,
     val createdAt: Long,
-    val completedAt: Long?
+    val completedAt: Long?,
+    val separateAudioUrl: String? = null
 ) {
     val downloadStatus: DownloadStatus
         get() = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.QUEUED)

@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [DownloadEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MediaFlowDatabase : RoomDatabase() {
@@ -23,7 +23,8 @@ abstract class MediaFlowDatabase : RoomDatabase() {
                     context.applicationContext,
                     MediaFlowDatabase::class.java,
                     "mediaflow.db"
-                ).build().also { INSTANCE = it }
+                ).fallbackToDestructiveMigration(true)
+                    .build().also { INSTANCE = it }
             }
         }
     }

@@ -2,10 +2,9 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -34,8 +32,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -65,6 +61,8 @@ import com.example.data.local.DownloadEntity
 import com.example.data.model.DownloadStatus
 import com.example.data.model.MediaOutputFormat
 import com.example.engine.FormatUtils
+import com.example.ui.components.LiquidGlassPillChip
+import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -111,6 +109,7 @@ fun DownloadsScreen(
             Text(
                 text = strings.downloadsTitle,
                 style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
             )
@@ -120,7 +119,7 @@ fun DownloadsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
-                    LibraryFilterChip(
+                    LiquidGlassPillChip(
                         label = strings.filterAll,
                         selected = selectedFilter == LibraryFilter.ALL,
                         tag = "filter_all",
@@ -128,7 +127,7 @@ fun DownloadsScreen(
                     )
                 }
                 item {
-                    LibraryFilterChip(
+                    LiquidGlassPillChip(
                         label = strings.filterActive,
                         selected = selectedFilter == LibraryFilter.ACTIVE,
                         tag = "filter_active",
@@ -136,7 +135,7 @@ fun DownloadsScreen(
                     )
                 }
                 item {
-                    LibraryFilterChip(
+                    LiquidGlassPillChip(
                         label = strings.filterVideo,
                         selected = selectedFilter == LibraryFilter.VIDEO,
                         tag = "filter_video",
@@ -144,7 +143,7 @@ fun DownloadsScreen(
                     )
                 }
                 item {
-                    LibraryFilterChip(
+                    LiquidGlassPillChip(
                         label = strings.filterAudio,
                         selected = selectedFilter == LibraryFilter.AUDIO,
                         tag = "filter_audio",
@@ -156,34 +155,47 @@ fun DownloadsScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             if (filtered.isEmpty()) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_empty_vault),
-                        contentDescription = strings.emptyDownloadsTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(160.dp)
-                            .clip(RoundedCornerShape(28.dp))
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Text(
-                        text = strings.emptyDownloadsTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = strings.emptyDownloadsSubtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.img_empty_vault),
+                                contentDescription = strings.emptyDownloadsTitle,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(152.dp)
+                                    .clip(RoundedCornerShape(26.dp))
+                            )
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Text(
+                                text = strings.emptyDownloadsTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = strings.emptyDownloadsSubtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -230,25 +242,6 @@ fun DownloadsScreen(
 }
 
 @Composable
-private fun LibraryFilterChip(
-    label: String,
-    selected: Boolean,
-    tag: String,
-    onClick: () -> Unit
-) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) },
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-        ),
-        modifier = Modifier.testTag(tag)
-    )
-}
-
-@Composable
 private fun DownloadItemCard(
     entity: DownloadEntity,
     onPause: () -> Unit,
@@ -262,6 +255,7 @@ private fun DownloadItemCard(
     val status = entity.downloadStatus
     val isAudio = entity.outputFormat == MediaOutputFormat.AUDIO_MP3
     val accent = if (isAudio) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+    var quickHighlight by remember(entity.id) { mutableStateOf(false) }
 
     val statusText = when (status) {
         DownloadStatus.QUEUED -> strings.statusQueued
@@ -274,18 +268,15 @@ private fun DownloadItemCard(
         DownloadStatus.CANCELED -> strings.statusCanceled
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-        shape = RoundedCornerShape(20.dp),
-        tonalElevation = 2.dp,
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-        ),
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(22.dp),
+        accentColor = accent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        enableLiquidDrag = true,
+        onClick = if (status == DownloadStatus.COMPLETED) onPlay else null,
+        onLongPress = { quickHighlight = !quickHighlight },
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(enabled = status == DownloadStatus.COMPLETED, onClick = onPlay)
             .testTag("download_card_${entity.id}")
     ) {
         Column(
@@ -324,6 +315,7 @@ private fun DownloadItemCard(
                     Text(
                         text = entity.title,
                         style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -466,10 +458,18 @@ private fun DownloadItemCard(
                 when (status) {
                     DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED, DownloadStatus.ANALYZING -> {
                         IconButton(onClick = onPause, modifier = Modifier.testTag("pause_${entity.id}")) {
-                            Icon(Icons.Rounded.Pause, contentDescription = strings.pauseAction)
+                            Icon(
+                                Icons.Rounded.Pause,
+                                contentDescription = strings.pauseAction,
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                         IconButton(onClick = onCancel, modifier = Modifier.testTag("cancel_${entity.id}")) {
-                            Icon(Icons.Rounded.Cancel, contentDescription = strings.cancelAction)
+                            Icon(
+                                Icons.Rounded.Cancel,
+                                contentDescription = strings.cancelAction,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -485,7 +485,11 @@ private fun DownloadItemCard(
                             )
                         }
                         IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_${entity.id}")) {
-                            Icon(Icons.Rounded.Delete, contentDescription = strings.deleteAction)
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = strings.deleteAction,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -498,10 +502,18 @@ private fun DownloadItemCard(
                             )
                         }
                         IconButton(onClick = onShare, modifier = Modifier.testTag("share_${entity.id}")) {
-                            Icon(Icons.Rounded.Share, contentDescription = strings.shareAction)
+                            Icon(
+                                Icons.Rounded.Share,
+                                contentDescription = strings.shareAction,
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                         IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_${entity.id}")) {
-                            Icon(Icons.Rounded.Delete, contentDescription = strings.deleteAction)
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = strings.deleteAction,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -512,6 +524,21 @@ private fun DownloadItemCard(
                             color = MaterialTheme.colorScheme.tertiary
                         )
                     }
+                }
+            }
+
+            AnimatedVisibility(visible = quickHighlight && status == DownloadStatus.COMPLETED) {
+                Surface(
+                    color = accent.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${entity.qualityLabel} • ${FormatUtils.formatBytes(entity.totalBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
