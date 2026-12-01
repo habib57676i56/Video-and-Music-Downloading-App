@@ -89,6 +89,10 @@ const val ROUTE_DOWNLOADS = "downloads"
 const val ROUTE_SETTINGS = "settings"
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_OPEN_BROWSER_URL = "extra_open_browser_url"
+    }
+
     private val viewModel: MediaFlowViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,6 +112,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
+        val browserUrl = intent?.getStringExtra(EXTRA_OPEN_BROWSER_URL)
+        if (!browserUrl.isNullOrBlank()) {
+            viewModel.openInSmartBrowser(browserUrl)
+            return
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {

@@ -237,7 +237,11 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(PreferredVideoQuality.BEST_4K, PreferredVideoQuality.FHD_1080).forEach { q ->
+                        listOf(
+                            PreferredVideoQuality.BEST_4K,
+                            PreferredVideoQuality.QHD_2K,
+                            PreferredVideoQuality.FHD_1080
+                        ).forEach { q ->
                             val label = if (settings.language == AppLanguage.AR) q.labelAr else q.labelEn
                             SelectablePillBox(
                                 text = label,

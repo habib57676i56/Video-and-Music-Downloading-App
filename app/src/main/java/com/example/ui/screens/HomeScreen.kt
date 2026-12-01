@@ -223,7 +223,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FormatChipTag(icon = Icons.Rounded.Videocam, label = "4K / 1080p MP4")
+                        FormatChipTag(icon = Icons.Rounded.Videocam, label = "4K / 2K / 1080p MP4")
                         FormatChipTag(icon = Icons.Rounded.MusicNote, label = "MP3 320 kbps")
                     }
                 }

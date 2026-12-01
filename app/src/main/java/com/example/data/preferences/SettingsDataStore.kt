@@ -22,7 +22,8 @@ enum class StudioBackdropStyle {
 }
 
 enum class PreferredVideoQuality(val labelAr: String, val labelEn: String, val targetHeight: Int) {
-    BEST_4K("أعلى دقة (4K / Max)", "Max Quality (4K)", 2160),
+    BEST_4K("أعلى دقة (4K)", "Max Quality (4K)", 2160),
+    QHD_2K("2K (1440p)", "2K (1440p)", 1440),
     FHD_1080("1080p Full HD", "1080p Full HD", 1080),
     HD_720("720p HD", "720p HD", 720),
     SD_480("480p SD", "480p SD", 480)

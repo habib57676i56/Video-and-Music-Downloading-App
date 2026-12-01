@@ -11,12 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,14 +62,7 @@ fun QualitySelectionSheet(
     onDownloadOption: (MediaQualityOption) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val strings = LocalAppStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    val activeOptions = if (selectedFormat == MediaOutputFormat.AUDIO_MP3) {
-        mediaInfo.audioOptions
-    } else {
-        mediaInfo.videoOptions
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -77,166 +70,193 @@ fun QualitySelectionSheet(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
+        QualitySelectionContent(
+            mediaInfo = mediaInfo,
+            selectedFormat = selectedFormat,
+            turboThreads = turboThreads,
+            onSelectFormat = onSelectFormat,
+            onDownloadOption = onDownloadOption
+        )
+    }
+}
+
+@Composable
+fun QualitySelectionContent(
+    mediaInfo: ExtractedMediaInfo,
+    selectedFormat: MediaOutputFormat,
+    turboThreads: Int,
+    onSelectFormat: (MediaOutputFormat) -> Unit,
+    onDownloadOption: (MediaQualityOption) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val activeOptions = if (selectedFormat == MediaOutputFormat.AUDIO_MP3) {
+        mediaInfo.audioOptions
+    } else {
+        mediaInfo.videoOptions
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        // Media Preview Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Media Preview Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
+                if (!mediaInfo.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = mediaInfo.thumbnailUrl,
+                        contentDescription = mediaInfo.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (selectedFormat == MediaOutputFormat.AUDIO_MP3) {
+                            Icons.Rounded.MusicNote
+                        } else {
+                            Icons.Rounded.Videocam
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (!mediaInfo.thumbnailUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = mediaInfo.thumbnailUrl,
-                            contentDescription = mediaInfo.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.matchParentSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (selectedFormat == MediaOutputFormat.AUDIO_MP3) {
-                                Icons.Rounded.MusicNote
-                            } else {
-                                Icons.Rounded.Videocam
-                            },
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(30.dp)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = mediaInfo.platformName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(6.dp)
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(6.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(12.dp)
+                            )
                             Text(
-                                text = mediaInfo.platformName,
+                                text = "${turboThreads}x ${strings.threadsBadge}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Bolt,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = "${turboThreads}x ${strings.threadsBadge}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                            }
-                        }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = mediaInfo.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Format Switcher: Video MP4 vs Music MP3
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FormatSegmentButton(
-                    label = strings.formatVideo,
-                    icon = Icons.Rounded.Videocam,
-                    selected = selectedFormat == MediaOutputFormat.VIDEO_MP4,
-                    enabled = mediaInfo.videoOptions.isNotEmpty(),
-                    accentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("format_video_tab"),
-                    onClick = { onSelectFormat(MediaOutputFormat.VIDEO_MP4) }
-                )
-                FormatSegmentButton(
-                    label = strings.formatAudioMp3,
-                    icon = Icons.Rounded.MusicNote,
-                    selected = selectedFormat == MediaOutputFormat.AUDIO_MP3,
-                    enabled = mediaInfo.audioOptions.isNotEmpty(),
-                    accentColor = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("format_audio_tab"),
-                    onClick = { onSelectFormat(MediaOutputFormat.AUDIO_MP3) }
-                )
-            }
-
-            if (selectedFormat == MediaOutputFormat.AUDIO_MP3) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = strings.audioHighQualityNote,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary
+                    text = mediaInfo.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+        }
 
-            Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-            Text(
-                text = strings.chooseQualityTitle,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        // Format Switcher: Video MP4 vs Music MP3
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FormatSegmentButton(
+                label = strings.formatVideo,
+                icon = Icons.Rounded.Videocam,
+                selected = selectedFormat == MediaOutputFormat.VIDEO_MP4,
+                enabled = mediaInfo.videoOptions.isNotEmpty(),
+                accentColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("format_video_tab"),
+                onClick = { onSelectFormat(MediaOutputFormat.VIDEO_MP4) }
             )
+            FormatSegmentButton(
+                label = strings.formatAudioMp3,
+                icon = Icons.Rounded.MusicNote,
+                selected = selectedFormat == MediaOutputFormat.AUDIO_MP3,
+                enabled = mediaInfo.audioOptions.isNotEmpty(),
+                accentColor = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("format_audio_tab"),
+                onClick = { onSelectFormat(MediaOutputFormat.AUDIO_MP3) }
+            )
+        }
 
+        if (selectedFormat == MediaOutputFormat.AUDIO_MP3) {
             Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = strings.audioHighQualityNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary
+            )
+        }
 
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(activeOptions.size, key = { idx -> activeOptions[idx].id }) { idx ->
-                    val option = activeOptions[idx]
-                    QualityOptionRow(
-                        option = option,
-                        isAudio = selectedFormat == MediaOutputFormat.AUDIO_MP3,
-                        isRecommended = idx == 0,
-                        recommendedLabel = strings.recommendedBadge,
-                        unknownSizeText = strings.unknownSize,
-                        downloadLabel = strings.downloadNowBtn,
-                        onClick = { onDownloadOption(option) }
-                    )
-                }
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = strings.chooseQualityTitle,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+        ) {
+            items(activeOptions.size, key = { idx -> activeOptions[idx].id }) { idx ->
+                val option = activeOptions[idx]
+                QualityOptionRow(
+                    option = option,
+                    isAudio = selectedFormat == MediaOutputFormat.AUDIO_MP3,
+                    isRecommended = idx == 0,
+                    recommendedLabel = strings.recommendedBadge,
+                    unknownSizeText = strings.unknownSize,
+                    downloadLabel = strings.downloadNowBtn,
+                    onClick = { onDownloadOption(option) }
+                )
             }
         }
     }

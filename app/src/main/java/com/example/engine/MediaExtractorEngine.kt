@@ -661,7 +661,7 @@ class MediaExtractorEngine {
         val lower = url.lowercase()
         return when {
             lower.contains("2160") || lower.contains("4k") -> "4K 2160p"
-            lower.contains("1440") -> "2K 1440p"
+            lower.contains("1440") || lower.contains("2k") -> "2K 1440p QHD"
             lower.contains("1080") || lower.contains("hd") -> "1080p Full HD"
             lower.contains("720") -> "720p HD"
             lower.contains("480") -> "480p SD"
