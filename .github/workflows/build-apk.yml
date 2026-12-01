@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -46,9 +49,21 @@ jobs:
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon
 
+      - name: Prepare MediaFlow.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk MediaFlow.apk
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: MediaFlow v1.0.${{ github.run_number }}
+          body: "تطبيق MediaFlow جاهز للتثبيت المباشر بصيغة APK (يدعم تنزيل الفيديو حتى 4K والموسيقى MP3/AAC من جميع المواقع)."
+          files: MediaFlow.apk
+          make_latest: true
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: MediaFlow-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: MediaFlow.apk
           retention-days: 30
