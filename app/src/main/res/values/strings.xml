@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">MediaFlow</string>
+    <string name="notification_channel_name">MediaFlow Downloads</string>
+    <string name="notification_channel_desc">Shows live progress and speed for active video and audio downloads</string>
+</resources>

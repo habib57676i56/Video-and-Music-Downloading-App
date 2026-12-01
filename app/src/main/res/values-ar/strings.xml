@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">MediaFlow</string>
+    <string name="notification_channel_name">تنزيلات MediaFlow</string>
+    <string name="notification_channel_desc">يعرض تقدم وسرعة تنزيل الفيديوهات والموسيقى</string>
+</resources>

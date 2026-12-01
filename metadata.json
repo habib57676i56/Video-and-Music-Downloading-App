@@ -1,0 +1,6 @@
+{
+  "name": "MediaFlow",
+  "description": "High-speed multi-thread video and MP3 audio downloader with smart web stream detection, quality selection, and built-in media player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
